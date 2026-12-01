@@ -273,6 +273,24 @@ function escapeAttr(s) {
                     .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+// Resource symbols in text (💰 for gold, ...) can be drawn as small pictures: TEXT_ICONS maps
+// a symbol to a picture's URL. It starts empty, so the symbols stay as they are unless a
+// host page fills it. `withTextIcons` takes escaped HTML; `applyTextIcons` redraws the
+// elements marked data-text-icons from their stored text, for pictures that arrive later.
+const TEXT_ICONS = {};
+function withTextIcons(html) {
+    const syms = Object.keys(TEXT_ICONS).filter(k => TEXT_ICONS[k]).sort((a, b) => b.length - a.length);
+    if (!syms.length) return html;
+    // one pass, longest symbol first, so a symbol with its emoji selector is taken whole
+    const re = new RegExp(syms.map(k => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gu');
+    return html.replace(re, sym => '<img class="text-icon" src="' + escapeAttr(TEXT_ICONS[sym]) + '" alt="' + sym + '">');
+}
+function applyTextIcons(root) {
+    (root || document).querySelectorAll('[data-text-icons]').forEach(el => {
+        el.innerHTML = withTextIcons(escapeAttr(el.dataset.textIcons));
+    });
+}
+
 // Wrap combatant names in a wave-list string with inline ATK/HP so wave
 // strength reads at a glance. Trash enemies use ENEMY_STATS at the given order.
 // The boss appears under its in-game name (not in ENEMY_STATS), so pass it
@@ -1667,7 +1685,8 @@ function closeSouls() { showScreen(lastMainScreen); }
         name.textContent = soul.name;
         const desc = document.createElement('p');
         desc.className = 'soul-desc';
-        desc.textContent = soul.text;
+        desc.dataset.textIcons = soul.text;
+        desc.innerHTML = withTextIcons(escapeAttr(soul.text));
         textBox.append(name, desc);
 
         li.append(iconBox, textBox);
@@ -1725,7 +1744,7 @@ function openWiki() {
         const title = el.getAttribute('data-tip-title');
         const text = el.getAttribute('data-tip');
         pop.className = 'note-popover' + (el.getAttribute('data-tip-kind') === 'curse' ? ' note-popover--curse' : '');
-        pop.innerHTML = (title ? `<strong>${escapeAttr(title)}</strong>` + (text ? '<br>' : '') : '') + escapeAttr(text || '');
+        pop.innerHTML = withTextIcons((title ? `<strong>${escapeAttr(title)}</strong>` + (text ? '<br>' : '') : '') + escapeAttr(text || ''));
         pop.style.display = 'block';
         const r = el.getBoundingClientRect();
         const maxLeft = window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 8;
