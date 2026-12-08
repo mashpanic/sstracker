@@ -214,11 +214,47 @@ function pickByOrder(entry, region) {
     return order != null ? entry[order - 1] : null;
 }
 
+// Soul Savior difficulty. The top-level tables (ENEMY_STATS, BOSS_STATS, ENEMY_NOTES in
+// gamefacts.js; WAVE_SET_DESCRIPTIONS, BOSS_WAVE_DESCRIPTIONS in gamedata.js) are Overgrowth;
+// Bloom and Tangle have the same five tables in DIFFICULTY_TABLES (gamedata.js). A difficulty
+// is a name or the game's tier number (regionRunDifficultyTier: 1 Bloom, 2 Tangle, 3 Overgrowth);
+// anything else, or none, means Overgrowth.
+const DIFFICULTY_NAMES = ['Bloom', 'Tangle', 'Overgrowth'];
+function difficultyName(d) {
+    if (typeof d === 'number') return DIFFICULTY_NAMES[d - 1] || 'Overgrowth';
+    return DIFFICULTY_NAMES.includes(d) ? d : 'Overgrowth';
+}
+// The web tracker's own choice (the Difficulty button; the desktop app reads the game's).
+const DIFFICULTY_KEY = 'mt2-difficulty-v1';
+function selectedDifficulty() {
+    try { return difficultyName(localStorage.getItem(DIFFICULTY_KEY)); } catch (e) { return 'Overgrowth'; }
+}
+function updateDifficultyButton() {
+    const b = document.getElementById('difficulty-btn');
+    if (b) b.textContent = selectedDifficulty();
+}
+function cycleDifficulty() {
+    const next = DIFFICULTY_NAMES[(DIFFICULTY_NAMES.indexOf(selectedDifficulty()) + 1) % DIFFICULTY_NAMES.length];
+    try { localStorage.setItem(DIFFICULTY_KEY, next); } catch (e) { /* private mode: not remembered */ }
+    updateDifficultyButton();
+    if (typeof refreshSelectedInfo === 'function') refreshSelectedInfo();
+}
+function tablesFor(d) {
+    const name = difficultyName(d);
+    const t = name !== 'Overgrowth' && typeof DIFFICULTY_TABLES !== 'undefined' ? DIFFICULTY_TABLES[name] : null;
+    return t || {
+        ENEMY_STATS, BOSS_STATS,
+        ENEMY_NOTES: typeof ENEMY_NOTES !== 'undefined' ? ENEMY_NOTES : {},
+        WAVE_SET_DESCRIPTIONS, BOSS_WAVE_DESCRIPTIONS,
+    };
+}
+
 // Regex matching any known enemy display name, longest-first so multi-word
 // names ("Mother's Glutmass") win over a contained shorter one ("Glutmass").
-// Static — ENEMY_STATS is fixed at load.
+// Static — the tables are fixed at load; every difficulty's names are included.
 const ENEMY_NAME_RE = new RegExp(
-    Object.keys(ENEMY_STATS)
+    [...new Set([ENEMY_STATS].concat(typeof DIFFICULTY_TABLES !== 'undefined'
+        ? Object.values(DIFFICULTY_TABLES).map(t => t.ENEMY_STATS) : []).flatMap(Object.keys))]
         .sort((a, b) => b.length - a.length)
         .map(n => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
         .join('|'),
@@ -238,8 +274,8 @@ function encounterOrder(key) {
 // Resolve an ENEMY_NOTES value (string | [O1..O5]) to the note for a given order.
 // A string is order-invariant; an array indexes by order-1 (null when that order
 // has no recorded note). Returns null when there's no note to show.
-function noteForOrder(key, order) {
-    const e = (typeof ENEMY_NOTES !== 'undefined') ? ENEMY_NOTES[key] : undefined;
+function noteForOrder(key, order, difficulty) {
+    const e = tablesFor(difficulty).ENEMY_NOTES[key];
     if (e == null) return null;
     if (typeof e === 'string') return e;
     return order ? (e[order - 1] || null) : null;
@@ -255,12 +291,12 @@ function noteForOrder(key, order) {
 // this order the span gets the resolved data-note/data-full-name (read by the
 // popover handlers); with no note, the full name shows in the same styled popover (a tip with
 // just a title), so every enemy name behaves the same on hover.
-function enemySpan(name, statStr, noteKey, order) {
+function enemySpan(name, statStr, noteKey, order, difficulty) {
     const m = statStr && statStr.match(/(\d+)\D+(\d+)/);
     const num = m ? `(${m[1]}/${m[2]})` : '(?)';
     const cls = m ? 'enemy-stat' : 'enemy-stat unrecorded';
     const disp = name.replace("Mother's ", "M. ");
-    const note = noteForOrder(noteKey || name, order);
+    const note = noteForOrder(noteKey || name, order, difficulty);
     const attrs = note
         ? ` data-note="${escapeAttr(note)}" data-full-name="${escapeAttr(name)}"`
         : ` data-tip-title="${escapeAttr(name)}"`;
@@ -295,15 +331,16 @@ function applyTextIcons(root) {
 // strength reads at a glance. Trash enemies use ENEMY_STATS at the given order.
 // The boss appears under its in-game name (not in ENEMY_STATS), so pass it
 // explicitly (bossName + its BOSS_STATS value) to get the same inline treatment.
-function wrapEnemyStats(html, order, bossName, bossStat, bossNoteKey) {
+function wrapEnemyStats(html, order, bossName, bossStat, bossNoteKey, difficulty) {
+    const stats = tablesFor(difficulty).ENEMY_STATS;
     let out = html.replace(ENEMY_NAME_RE, name => {
-        const v = order && ENEMY_STATS[name] ? ENEMY_STATS[name][order - 1] : null;
-        return enemySpan(name, v, undefined, order);
+        const v = order && stats[name] ? stats[name][order - 1] : null;
+        return enemySpan(name, v, undefined, order, difficulty);
     });
     if (bossName && out.includes(bossName)) {
         // The boss's note is keyed by its variant (bossNoteKey), not its
         // wave-list display name — pass it so the popover resolves.
-        out = out.split(bossName).join(enemySpan(bossName, bossStat, bossNoteKey, order));
+        out = out.split(bossName).join(enemySpan(bossName, bossStat, bossNoteKey, order, difficulty));
     }
     return out;
 }
@@ -373,20 +410,39 @@ function requirementPrompt(key) {
 // If any required selection is later cleared this returns false, so the prompt
 // returns automatically.
 function hasRequiredSelections(key) {
-    if (key.endsWith('-battle')) {
-        // Battles show a (possibly generic) wave list from Order + Wave Set
-        // alone; the boss Variant is optional (see getDisplayText).
-        if (encounterOrder(key) === null) return false;
-        const waveEl = document.getElementById(`${key.split('-')[0]}-wave-set`);
-        return !!(waveEl && waveEl.value);
-    }
-    const variantEl = document.getElementById(`${key}-variant`);
-    if (!variantEl || !variantEl.value) return false;
+    return selectionsComplete(key, currentSelections(key));
+}
+
+// The same test on given selections ({variant, waveSet, order}; order null =
+// none), with no DOM. Battles show a (possibly generic) wave list from Order +
+// Wave Set alone; the boss Variant is optional (see waveText). Bosses need
+// Order + Variant; astrael/lifemother a Variant only.
+function selectionsComplete(key, sel) {
+    if (key.endsWith('-battle')) return sel.order != null && !!sel.waveSet;
+    if (!sel.variant) return false;
     if (!key.includes('-')) return true; // astrael/lifemother: variant only
-    // Order dropdown's placeholder is "?" (truthy); encounterOrder returns null
-    // for it, so use that rather than a raw value check.
-    if (encounterOrder(key) === null) return false;
-    return true;
+    return sel.order != null;
+}
+
+// What the grid has selected for an encounter: {variant, waveSet, order}.
+// order is encounterOrder (the Order box, or the provisional preview order;
+// fixed 1/5 for astrael/lifemother). Missing boxes read as ''.
+function currentSelections(key) {
+    const region = key.includes('-') ? key.split('-')[0] : key;
+    const val = id => { const el = document.getElementById(id); return el ? el.value : ''; };
+    return {
+        variant: val(`${key}-variant`),
+        waveSet: key.endsWith('-battle') ? val(`${region}-wave-set`) : '',
+        order: encounterOrder(key),
+        difficulty: selectedDifficulty(),
+    };
+}
+
+// Resolve a string | [O1..O5] value at an explicit order (pickByOrder without the DOM).
+function pickAt(entry, order) {
+    if (entry == null) return null;
+    if (typeof entry === 'string') return entry;
+    return order != null ? entry[order - 1] : null;
 }
 
 // Returns the info-box HTML for an encounter (assigned via innerHTML — safe:
@@ -398,29 +454,41 @@ function hasRequiredSelections(key) {
 // (Astrael/Lifemother) or an [O1..O4] array (the four regions). The defeat
 // mutator is shown via the mutator box hover on each row, not here.
 function getDisplayText(key) {
-    if (!hasRequiredSelections(key)) return requirementPrompt(key);
-    const variant = document.getElementById(`${key}-variant`).value;
+    return waveText(key, currentSelections(key));
+}
+
+// The wave text for an encounter from explicit selections, no DOM:
+// sel = {variant, waveSet, order, difficulty} (order 1-5 or null; astrael/lifemother
+// default to 1/5 when omitted; difficulty as tablesFor, default Overgrowth). Used by
+// getDisplayText and by hosts that draw the tracker without the grid.
+function waveText(key, sel) {
+    sel = Object.assign({ variant: '', waveSet: '', order: null, difficulty: null }, sel || {});
+    const T = tablesFor(sel.difficulty);
+    const diff = difficultyName(sel.difficulty);
+    if (sel.order == null && key === 'astrael') sel.order = 1;
+    if (sel.order == null && key === 'lifemother') sel.order = 5;
+    if (!selectionsComplete(key, sel)) return requirementPrompt(key);
+    const variant = sel.variant || '';
     const region = key.includes('-') ? key.split('-')[0] : key;
-    const order = encounterOrder(key);
-    const bossStat = pickByOrder(BOSS_STATS[variant], region);
+    const order = sel.order;
+    const bossStat = pickAt(T.BOSS_STATS[variant], order);
 
     // Battle row: the minor boss is the selected variant (swapBattleBoss puts
     // it in the wave string); it gets inline stats like any enemy. With no
     // boss chosen yet, show the wave list generically instead (stripped of
     // the baked candidate name, with a placeholder appended — see
-    // stripBattleBoss/appendBossPlaceholder). The wave-set select is
-    // guaranteed filled by hasRequiredSelections above.
+    // stripBattleBoss/appendBossPlaceholder). The wave set is guaranteed set
+    // by selectionsComplete above.
     if (key.endsWith('-battle')) {
-        const waveSet = document.getElementById(`${region}-wave-set`).value;
-        const waves = pickByOrder(WAVE_SET_DESCRIPTIONS[waveSet], region);
+        const waves = pickAt(T.WAVE_SET_DESCRIPTIONS[sel.waveSet], order);
         if (!waves) return '';
-        if (!variant) return appendBossPlaceholder(wrapEnemyStats(stripBattleBoss(waves, region), order, null, null, null));
-        return wrapEnemyStats(swapBattleBoss(waves, region, variant), order, variant, bossStat, variant);
+        if (!variant) return appendBossPlaceholder(wrapEnemyStats(stripBattleBoss(waves, region), order, null, null, null, diff));
+        return wrapEnemyStats(swapBattleBoss(waves, region, variant), order, variant, bossStat, variant, diff);
     }
 
     // Boss/standalone row: the boss appears under its in-game name — region
     // boss (REGION_BOSS_DISPLAY), Astrael, or the Lifemother variant.
-    const bossWaves = pickByOrder(BOSS_WAVE_DESCRIPTIONS[variant], region);
+    const bossWaves = pickAt(T.BOSS_WAVE_DESCRIPTIONS[variant], order);
     if (!bossWaves) return '';
     const bossName = key.endsWith('-boss') ? REGION_BOSS_DISPLAY[region]
         : (key === 'astrael' ? 'Astrael the First Reborn' : variant);
@@ -428,7 +496,7 @@ function getDisplayText(key) {
     // note is keyed by variant (Sibling Hierarchy, …); Astrael/Lifemother
     // fight under a name that IS the note key.
     const bossNoteKey = key.endsWith('-boss') ? variant : bossName;
-    return wrapEnemyStats(bossWaves, order, bossName, bossStat, bossNoteKey);
+    return wrapEnemyStats(bossWaves, order, bossName, bossStat, bossNoteKey, diff);
 }
 
 function selectEncounter(row, key) {
@@ -1123,6 +1191,7 @@ function highlightRegionRows(region, on) {
 let isFirstUse = false;
 try { isFirstUse = localStorage.getItem(STORAGE_KEY) === null; } catch (e) { /* ignore */ }
 restoreState();
+updateDifficultyButton();
 refreshOrderOptions();
 reorderGroups();
 if (isFirstUse) enterQuickFillMode(); // no saved run at all → arm the quick-fill tab ring
@@ -1202,21 +1271,22 @@ document.addEventListener('click', (e) => {
     // variant is a featured-enemy label, so name/note key on Astrael itself.
     function showBossSelect(sel) {
         const variant = sel.value;
-        if (!variant || typeof BOSS_STATS === 'undefined' || !(variant in BOSS_STATS)) return;
+        const BS = tablesFor(selectedDifficulty()).BOSS_STATS;
+        if (!variant || !(variant in BS)) return;
         const key = sel.id.replace(/-variant$/, '');
         const region = key.includes('-') ? key.split('-')[0] : key;
         const name = key === 'astrael' ? 'Astrael the First Reborn' : variant;
         const order = encounterOrder(key);
         // Order-dependent boss (an [O1..O4] array) with no Order picked yet: the
         // stats/note can't resolve, so prompt for an Order rather than show "(?)".
-        if (Array.isArray(BOSS_STATS[variant]) && order === null) {
+        if (Array.isArray(BS[variant]) && order === null) {
             showAt(sel, `<strong>${escapeAttr(name)}</strong><br>Select an Order to see stats`, false);
             return;
         }
-        const statStr = pickByOrder(BOSS_STATS[variant], region);
+        const statStr = pickByOrder(BS[variant], region);
         const m = statStr && statStr.match(/(\d+)\D+(\d+)/);
         const parens = m ? ` (${m[1]}/${m[2]})` : ' (?)';
-        const note = noteForOrder(name, order) || '';
+        const note = noteForOrder(name, order, selectedDifficulty()) || '';
         showAt(sel, `<strong>${escapeAttr(name)}</strong>${parens}${note ? '<br>' + note : ''}`, false);
     }
 
@@ -1299,7 +1369,7 @@ document.addEventListener('click', (e) => {
 // the game's log-book order (CHAMPION_LOG_ORDER, gamefacts.js). One champion is
 // always selected; the bottom bar edits it. A separate "streak" marks the
 // champions in the current run of play (green border), independent of W/L.
-const CHAMPION_STORAGE_KEY = 'mt2-champion-records-v1';
+let CHAMPION_STORAGE_KEY = 'mt2-champion-records-v1';
 const CHAMPION_DEFAULT_SELECTED = 'Fel';
 
 const CHAMPION_ALIAS = Object.fromEntries(
@@ -1748,7 +1818,10 @@ function openWiki() {
         pop.style.display = 'block';
         const r = el.getBoundingClientRect();
         const maxLeft = window.scrollX + document.documentElement.clientWidth - pop.offsetWidth - 8;
-        pop.style.top = (window.scrollY + r.bottom + 6) + 'px';
+        // below the element, or above it when the window's bottom edge would cut it off
+        const fitsBelow = r.bottom + 6 + pop.offsetHeight <= document.documentElement.clientHeight;
+        const top = fitsBelow || r.top - 6 - pop.offsetHeight < 0 ? r.bottom + 6 : r.top - 6 - pop.offsetHeight;
+        pop.style.top = (window.scrollY + top) + 'px';
         pop.style.left = Math.min(window.scrollX + r.left, Math.max(window.scrollX + 8, maxLeft)) + 'px';
     }
     document.addEventListener('mouseover', e => {
